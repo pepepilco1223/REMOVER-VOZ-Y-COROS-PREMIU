@@ -1,0 +1,48 @@
+name: Compilar VST3 para Windows
+on: [workflow_dispatch, push]
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descargar JUCE, ONNX Runtime y modelos de IA
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git deps/juce
+          Invoke-WebRequest https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-win-x64-1.20.1.zip -OutFile ort.zip
+          Expand-Archive ort.zip deps
+          Rename-Item deps/onnxruntime-win-x64-1.20.1 onnxruntime
+          $repo = 'https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models'
+          New-Item -ItemType Directory models | Out-Null
+          foreach ($m in 'Kim_Vocal_2.onnx','UVR_MDXNET_KARA_2.onnx') { Invoke-WebRequest "$repo/$m" -OutFile "models/$m" }
+          if ((Get-FileHash models/Kim_Vocal_2.onnx).Hash -ne 'ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b') { throw 'Modelo Kim_Vocal_2 alterado' }
+          if ((Get-FileHash models/UVR_MDXNET_KARA_2.onnx).Hash -ne 'bf32e15105a09c0f7dddd2b67346146334d6f3ecb399ed7638eba2ab07cbf5f4') { throw 'Modelo KARA_2 alterado' }
+      - name: Compilar plugin
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release --parallel
+      - name: Empaquetar (DLL y modelos dentro del .vst3)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vst = (Get-ChildItem build -Recurse -Directory -Filter '*.vst3' | Select-Object -First 1).FullName
+          Copy-Item deps/onnxruntime/lib/onnxruntime.dll "$vst/Contents/x86_64-win/"
+          New-Item -ItemType Directory -Force "$vst/Contents/Resources/models" | Out-Null
+          Copy-Item models/*.onnx "$vst/Contents/Resources/models/"
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item -Recurse $vst dist/
+          Copy-Item docs/INSTRUCCIONES.md, instalar.bat dist/
+          "VST3=$vst" >> $env:GITHUB_ENV
+      - name: Comprobar que el plugin carga
+        shell: pwsh
+        run: |
+          cmake -S tests -B tb -G "Visual Studio 17 2022" -A x64 -DJUCE_DIR="$PWD/deps/juce"
+          cmake --build tb --config Release --target host --parallel
+          $exe = (Get-ChildItem tb -Recurse -Filter host.exe | Select-Object -First 1).FullName
+          & $exe "$env:VST3"
+          if ($LASTEXITCODE -ne 0) { throw 'El plugin no carga' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: REMOVER-VOZ-Y-COROS-JL-Windows
+          path: dist/
